@@ -43,6 +43,17 @@ label{font-size:13px;color:var(--mute);display:block;margin:8px 0 2px}
 a{color:var(--accent)}
 .toast{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:var(--ink);color:#fff;padding:10px 16px;border-radius:10px;font-size:14px;z-index:9}
 .list li{margin:4px 0}
+.people{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:10px;margin-top:8px}
+.pcard{background:#fff;border:1px solid var(--line);border-radius:14px;padding:14px 8px;text-align:center;cursor:pointer}
+.pcard .n{font-weight:600;margin-top:6px}
+.av{width:84px;height:84px;border-radius:50%;object-fit:cover;background:var(--chip);display:inline-flex;align-items:center;justify-content:center;font-size:32px;font-weight:700;color:var(--accent);border:2px solid var(--line)}
+.av.lg{width:120px;height:120px;font-size:46px}
+.prof{text-align:center}
+.facts{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;font-size:15px}
+.facts dt{color:var(--mute)}
+.facts dd{margin:0}
+.sec{font-size:17px;margin:22px 0 4px;padding-bottom:4px;border-bottom:2px solid var(--line)}
+.back{background:none;border:0;color:var(--accent);font-size:15px;padding:6px 0;cursor:pointer}
 </style>
 </head>
 <body>
@@ -83,7 +94,10 @@ async function start(){
   route();
 }
 async function route(){
-  if(!S.user) return signInView();
+  if(!S.user){
+    if(S.wantSignIn || new URLSearchParams(location.search).get("invite")) return signInView();
+    return guestView();
+  }
   const {data} = await sb.from("members").select("*").eq("user_id", S.user.id).maybeSingle();
   S.me = data;
   if(!S.me) return joinView();
@@ -93,8 +107,20 @@ async function route(){
   await loadAll();
   render();
 }
+async function guestView(){
+  $("#tabs").classList.add("hidden");
+  $("#who").innerHTML = '<a href="#" id="in">Sign in</a>';
+  $("#in").onclick = e => {e.preventDefault(); S.wantSignIn=true; route();};
+  const q = await Promise.all([sb.from("people").select("*").order("sort").order("name"), sb.from("items").select("*").order("sort").order("created_at")]);
+  for(const r of q) if(r.error) fail(r.error);
+  S.people=q[0].data||[]; S.items=q[1].data||[]; S.claims=[]; S.me=null;
+  if(S.sel && !S.people.find(p=>p.id===S.sel)) S.sel=null;
+  S.tab="lists"; renderLists();
+}
 function signInView(){
-  $("#tabs").classList.add("hidden"); $("#who").textContent="";
+  $("#tabs").classList.add("hidden");
+  $("#who").innerHTML = '<a href="#" id="bk">← Back to lists</a>';
+  $("#bk").onclick = e => {e.preventDefault(); S.wantSignIn=false; history.replaceState(null,"",location.pathname); route();};
   $("#app").innerHTML = `
   <div class="card">
     <h2 style="margin-top:0">Sign in</h2>
@@ -159,9 +185,10 @@ async function loadAll(){
   for(const r of q) if(r.error) fail(r.error);
   [S.people,S.items,S.claims,S.plan,S.settings,S.members,S.invites] = q.map(r=>r.data);
   S.people = S.people||[]; S.items=S.items||[]; S.claims=S.claims||[]; S.plan=S.plan||[]; S.members=S.members||[]; S.invites=S.invites||[];
-  if(!S.sel || !S.people.find(p=>p.id===S.sel)) S.sel = S.people[0]?.id;
+  if(S.sel && !S.people.find(p=>p.id===S.sel)) S.sel = null;
 }
-const myPerson = () => S.people.find(p=>p.user_id===S.user.id);
+const uid = () => S.user?.id || null;
+const myPerson = () => S.people.find(p=>p.user_id===uid());
 const claimOf = id => S.claims.find(c=>c.item_id===id);
 
 // ---------- Render ----------
@@ -170,45 +197,114 @@ document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => {
 });
 function render(){ ({lists:renderLists, plan:renderPlan, shop:renderShop, family:renderFamily})[S.tab](); }
 
+const SECTIONS = [["Item","Items"],["Large item","Big items"],["Lesson","Lessons & classes"],["Experience","Experiences"],["Service","Services"],["Help","Help & favors"]];
+const initial = n => esc((n||"?").trim()[0].toUpperCase());
+const avatar = (p,cls="") => p.photo ? `<img class="av ${cls}" src="${esc(p.photo)}" alt="${esc(p.name)}">` : `<span class="av ${cls}">${initial(p.name)}</span>`;
+const canEditPerson = p => !!S.me && (S.me.role==="admin" || p.user_id===uid() || p.created_by===uid());
+const arr = v => Array.isArray(v) ? v : [];
+
 function renderLists(){
   const p = S.people.find(x=>x.id===S.sel);
-  const mine = p && p.user_id===S.user.id;
-  const items = S.items.filter(i=>i.person_id===S.sel);
-  const kidsNote = p && ["Jet","Bru"].includes(p.name);
+  if(!p) return renderPeople();
+  renderProfile(p);
+}
+function renderPeople(){
   $("#app").innerHTML = `
-  <div class="chips">${S.people.map(x=>`<span class="chip ${x.id===S.sel?"on":""}" data-p="${x.id}">${esc(x.name)}${x.user_id===S.user.id?" (you)":""}</span>`).join("")}
-    <span class="chip" id="addp">+ Add a person</span></div>
-  ${!p?'<p class="muted">No lists yet.</p>':`
-  <div class="row" style="justify-content:space-between"><h2 style="margin:4px 0">${esc(p.name)}'s list</h2>
-    <span class="muted">${items.length} item${items.length===1?"":"s"}</span></div>
+  <p class="muted" style="margin:4px 0 0">Tap a person to see their sizes, favorites and wish list.</p>
+  <div class="people">${S.people.map(x=>{const n=S.items.filter(i=>i.person_id===x.id).length;
+    return `<div class="pcard" data-p="${x.id}">${avatar(x)}<div class="n">${esc(x.name)}${x.user_id&&x.user_id===uid()?" (you)":""}</div><div class="muted">${n} item${n===1?"":"s"}</div></div>`}).join("")}
+  ${S.me?'<div class="pcard" id="addp"><span class="av">+</span><div class="n">Add a person</div></div>':""}</div>
+  ${S.user?"":'<div class="note" style="margin-top:16px">Want to claim a gift so nobody doubles up? <a href="#" id="in2">Sign in</a> (you\'ll need an invite code from Stephanie the first time).</div>'}`;
+  document.querySelectorAll("[data-p]").forEach(c=>c.onclick=()=>{S.sel=c.dataset.p;renderLists();window.scrollTo(0,0);});
+  const ap=$("#addp"); if(ap) ap.onclick = addPerson;
+  const i2=$("#in2"); if(i2) i2.onclick=e=>{e.preventDefault();S.wantSignIn=true;route();};
+}
+function renderProfile(p){
+  const mine = !!uid() && p.user_id===uid();
+  const items = S.items.filter(i=>i.person_id===p.id);
+  const kidsNote = ["Jet","Bru"].includes(p.name);
+  const sizes = arr(p.sizes), links = arr(p.links).filter(l=>safeUrl(l[1])), about = Object.entries(p.about||{});
+  const known = SECTIONS.map(s=>s[0]);
+  const groups = SECTIONS.map(([k,t])=>[t, items.filter(i=>i.kind===k)]);
+  const other = items.filter(i=>!known.includes(i.kind)); if(other.length) groups.push(["Other", other]);
+  $("#app").innerHTML = `
+  <button class="back" id="back">← Everyone</button>
+  <div class="card prof">
+    ${avatar(p,"lg")}
+    <h2 style="margin:8px 0 2px">${esc(p.name)}${mine?" (you)":""}</h2>
+    ${p.birthday?`<div class="muted">🎂 Birthday: ${esc(p.birthday)}</div>`:""}
+    ${canEditPerson(p)?`<div class="row" style="justify-content:center;margin-top:10px">
+      <label class="btn ghost small" style="margin:0;color:var(--accent);border:1px solid var(--accent);border-radius:8px;padding:4px 8px;cursor:pointer">📷 ${p.photo?"Change":"Add"} photo<input type="file" accept="image/*" id="photo" hidden></label>
+      <button class="btn ghost small" id="editp">Edit info</button></div>`:""}
+  </div>
+  ${sizes.length?`<div class="card"><div class="title">Sizes</div><dl class="facts">${sizes.map(([k,v])=>`<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl></div>`:""}
+  ${links.length?`<div class="card"><div class="title">Links</div>${links.map(([k,u])=>`<div><a href="${esc(safeUrl(u))}" target="_blank" rel="noopener">${esc(k||"Link")} ↗</a></div>`).join("")}</div>`:""}
+  ${about.length?`<div class="card"><div class="title">Favorites & good to know</div><dl class="facts">${about.map(([k,v])=>`<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl></div>`:""}
+  <div id="editbox"></div>
   ${mine?'<div class="note">This is your list. Claims on your items are hidden from you so gifts stay a surprise.</div>':""}
   ${kidsNote?'<div class="note">Kids\' gifts: check the age rating on the package and any small-parts or choking warnings.</div>':""}
-  ${items.length?"":'<p class="muted">Nothing here yet. Add the first idea below.</p>'}
-  ${items.map(itemCard).join("")}
-  <details class="card" id="addbox"><summary class="title">+ Add an item to ${esc(p.name)}'s list</summary>${itemForm()}</details>`}
+  ${!S.user&&items.length?'<div class="note">To claim something so nobody doubles up, <a href="#" id="in3">sign in</a>.</div>':""}
+  ${items.length?"":'<p class="muted">No wish list items yet.</p>'}
+  ${groups.filter(g=>g[1].length).map(([t,list])=>`<h3 class="sec">${esc(t)} <span class="muted">(${list.length})</span></h3>${list.map(itemCard).join("")}`).join("")}
+  ${S.me?`<details class="card" id="addbox"><summary class="title">+ Add an item to ${esc(p.name)}'s list</summary>${itemForm()}</details>`:""}
   <p class="muted" style="margin-top:20px">Prices are estimates and change. Check price, stock, reviews and the return policy before you buy.</p>`;
-  document.querySelectorAll("[data-p]").forEach(c=>c.onclick=()=>{S.sel=c.dataset.p;renderLists();});
-  $("#addp").onclick = addPerson;
+  $("#back").onclick=()=>{S.sel=null;renderLists();window.scrollTo(0,0);};
   document.querySelectorAll("[data-claim]").forEach(b=>b.onclick=()=>claim(b.dataset.claim));
   document.querySelectorAll("[data-unclaim]").forEach(b=>b.onclick=()=>unclaim(b.dataset.unclaim));
   document.querySelectorAll("[data-del]").forEach(b=>b.onclick=()=>delItem(b.dataset.del));
   const f=$("#itemform"); if(f) f.onsubmit = e => {e.preventDefault(); addItem(new FormData(f));};
+  const ph=$("#photo"); if(ph) ph.onchange = () => ph.files[0] && savePhoto(p, ph.files[0]);
+  const ep=$("#editp"); if(ep) ep.onclick = () => editProfile(p);
+  const i3=$("#in3"); if(i3) i3.onclick=e=>{e.preventDefault();S.wantSignIn=true;route();};
+}
+function shrink(file, max=480){
+  return new Promise((res,rej)=>{
+    const img=new Image(); const url=URL.createObjectURL(file);
+    img.onload=()=>{ const r=Math.min(1,max/Math.max(img.width,img.height)); const c=document.createElement("canvas");
+      c.width=Math.round(img.width*r); c.height=Math.round(img.height*r); c.getContext("2d").drawImage(img,0,0,c.width,c.height);
+      URL.revokeObjectURL(url); res(c.toDataURL("image/jpeg",0.82)); };
+    img.onerror=()=>rej(new Error("Couldn't read that picture. Try a JPG or PNG.")); img.src=url;
+  });
+}
+async function savePhoto(p, file){
+  try{ toast("Uploading photo…"); const data = await shrink(file);
+    const {error} = await sb.from("people").update({photo:data}).eq("id",p.id); if(error) throw error;
+    toast("Photo saved"); await loadAll(); renderLists();
+  }catch(e){ fail(e); }
+}
+function editProfile(p){
+  const lines = (a,sep) => arr(a).map(x=>x.join(sep)).join("\n");
+  $("#editbox").innerHTML = `<div class="card"><div class="title">Edit ${esc(p.name)}'s info</div>
+    <label>Birthday (month and day, e.g. Dec 7)</label><input id="eb" value="${esc(p.birthday||"")}">
+    <label>Sizes, one per line (e.g. Shirt: Medium)</label><textarea id="es" rows="4">${esc(lines(p.sizes,": "))}</textarea>
+    <label>Links, one per line (e.g. Amazon wish list | https://…)</label><textarea id="el" rows="3">${esc(lines(p.links," | "))}</textarea>
+    <label>Favorites & good to know, one per line (e.g. Colors: red)</label><textarea id="ea" rows="8">${esc(Object.entries(p.about||{}).map(x=>x.join(": ")).join("\n"))}</textarea>
+    <div class="row" style="margin-top:10px"><button class="btn" id="esave">Save</button><button class="btn ghost" id="ecancel">Cancel</button></div></div>`;
+  $("#editbox").scrollIntoView({behavior:"smooth"});
+  const split = (t,sep) => t.split("\n").map(l=>l.trim()).filter(Boolean).map(l=>{const i=l.indexOf(sep); return i<0?[l,""]:[l.slice(0,i).trim(), l.slice(i+sep.length).trim()];});
+  $("#ecancel").onclick = () => $("#editbox").innerHTML="";
+  $("#esave").onclick = async () => {
+    const upd = {birthday: $("#eb").value.trim()||null, sizes: split($("#es").value,":"), links: split($("#el").value,"|"), about: Object.fromEntries(split($("#ea").value,":"))};
+    const {error} = await sb.from("people").update(upd).eq("id",p.id); if(error) return fail(error);
+    toast("Saved"); await loadAll(); renderLists();
+  };
 }
 function itemCard(i){
   const p = S.people.find(x=>x.id===i.person_id);
-  const mine = p?.user_id===S.user.id;
+  const mine = !!uid() && p?.user_id===uid();
   const c = mine ? null : claimOf(i.id);
-  const canEdit = mine || i.created_by===S.user.id || S.me.role==="admin";
+  const canEdit = !!S.me && (mine || i.created_by===uid() || S.me.role==="admin");
   const url = safeUrl(i.link);
   let claimUI = "";
-  if(!mine){
+  if(S.me && !mine){
     if(!c) claimUI = `<button class="btn small" data-claim="${i.id}">I'll get this</button>`;
-    else if(c.claimed_by===S.user.id) claimUI = `<span class="tag claimed">You're getting this</span> <button class="btn ghost small" data-unclaim="${i.id}">Undo</button>`;
+    else if(c.claimed_by===uid()) claimUI = `<span class="tag claimed">You're getting this</span> <button class="btn ghost small" data-unclaim="${i.id}">Undo</button>`;
     else claimUI = `<span class="tag claimed">Claimed by ${esc(c.claimer_name)}</span>`;
   }
   return `<div class="card">
+    ${i.photo?`<img src="${esc(i.photo)}" alt="" style="width:100%;max-height:220px;object-fit:cover;border-radius:8px;margin-bottom:8px">`:""}
     <div class="title">${esc(i.title)}</div>
-    <div style="margin-top:4px">${i.kind?`<span class="tag">${esc(i.kind)}</span>`:""}${i.exactness?`<span class="tag">${esc(i.exactness)}</span>`:""}${i.price?`<span class="tag">${esc(i.price)} (est.)</span>`:""}</div>
+    <div style="margin-top:4px">${i.exactness?`<span class="tag">${esc(i.exactness)}</span>`:""}${i.price?`<span class="tag">${esc(i.price)} (est.)</span>`:""}</div>
     ${i.notes?`<div class="notes">${esc(i.notes)}</div>`:""}
     <div class="row" style="margin-top:8px;justify-content:space-between">
       <span>${url?`<a href="${esc(url)}" target="_blank" rel="noopener">Open link ↗</a>`:""}</span>
