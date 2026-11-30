@@ -98,16 +98,23 @@ function signInView(){
   $("#app").innerHTML = `
   <div class="card">
     <h2 style="margin-top:0">Sign in</h2>
-    <p class="muted">Enter your email and we'll send you a sign-in link. No password needed.</p>
+    <p class="muted">First time here? Type your email, make up a password, and tap <b>Create account</b>.</p>
     <label>Email</label><input id="em" type="email" autocomplete="email" placeholder="you@example.com">
-    <div class="row" style="margin-top:10px"><button class="btn" id="go">Email me a link</button></div>
-    <p id="sent" class="muted hidden">Check your email and tap the link. You can close this tab.</p>
+    <label>Password (at least 8 characters)</label><input id="pw" type="password" autocomplete="current-password">
+    <div class="row" style="margin-top:10px"><button class="btn" id="si">Sign in</button><button class="btn ghost" id="su">Create account</button></div>
+    <p id="sent" class="muted hidden"></p>
   </div>`;
-  $("#go").onclick = async () => {
-    const email = $("#em").value.trim(); if(!email) return;
-    const {error} = await sb.auth.signInWithOtp({email, options:{emailRedirectTo: location.origin + location.pathname}});
+  const creds = () => ({email:$("#em").value.trim(), password:$("#pw").value});
+  $("#si").onclick = async () => {
+    const c = creds(); if(!c.email||!c.password) return toast("Enter your email and password");
+    const {error} = await sb.auth.signInWithPassword(c);
+    if(error) return fail({message: error.message==="Invalid login credentials" ? "That email and password don't match. New here? Tap Create account." : error.message});
+  };
+  $("#su").onclick = async () => {
+    const c = creds(); if(!c.email||c.password.length<8) return toast("Enter your email and a password of 8+ characters");
+    const {data, error} = await sb.auth.signUp({...c, options:{emailRedirectTo: location.origin + location.pathname}});
     if(error) return fail(error);
-    $("#sent").classList.remove("hidden");
+    if(!data.session){ const s=$("#sent"); s.textContent="Almost there: check your email to confirm, then come back and tap Sign in."; s.classList.remove("hidden"); }
   };
 }
 function joinView(){
@@ -328,7 +335,7 @@ function renderFamily(){
     <select id="mine"><option value="">Not on a list yet</option>${S.people.map(p=>`<option value="${p.id}" ${p.user_id===S.user.id?"selected":""} ${p.user_id&&p.user_id!==S.user.id?"disabled":""}>${esc(p.name)}</option>`).join("")}</select>
   </div>
   ${S.me.role==="admin"?`<div class="card"><h2 style="margin-top:0">Invite family</h2>
-    <p class="muted">Send this link. They sign in with their email, then join with the code.</p>
+    <p class="muted">Send this link. They create an account with their email and a password, then join with the code.</p>
     ${S.invites.map(i=>`<div class="row" style="margin:6px 0"><code style="font-size:18px">${esc(i.code)}</code>
       <button class="btn small" data-copy="${esc(link(i.code))}">Copy invite link</button>
       <button class="btn ghost small" data-off="${esc(i.code)}">Turn off</button></div>`).join("")||'<p class="muted">No active codes.</p>'}
