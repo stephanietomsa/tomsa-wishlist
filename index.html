@@ -95,32 +95,62 @@ async function start(){
 }
 async function route(){
   if(!S.user){
-    if(S.wantSignIn || new URLSearchParams(location.search).get("invite")) return signInView();
+    if(S.wantSignIn) return signInView();
+    if(S.wantJoin) return nameView();
     return guestView();
   }
   const {data} = await sb.from("members").select("*").eq("user_id", S.user.id).maybeSingle();
   S.me = data;
   if(!S.me) return joinView();
-  $("#who").innerHTML = esc(S.me.display_name)+' · <a href="#" id="out">Sign out</a>';
-  $("#out").onclick = e => {e.preventDefault(); sb.auth.signOut();};
-  $("#tabs").classList.remove("hidden");
+  const anon = !!S.user.is_anonymous;
+  $("#who").innerHTML = esc(S.me.display_name)+' · <a href="#" id="out">'+(anon?"Not you?":"Sign out")+'</a>';
+  $("#out").onclick = e => {e.preventDefault();
+    if(anon && !confirm("Leave? Anything you claimed stays claimed, but you won't be able to undo it from a new visit.")) return;
+    sb.auth.signOut();};
+  // Family members only see the wish lists. The organizer sees every tab.
+  const admin = S.me.role==="admin";
+  $("#tabs").classList.toggle("hidden", !admin);
+  if(!admin) S.tab = "lists";
   await loadAll();
   render();
 }
 async function guestView(){
   $("#tabs").classList.add("hidden");
-  $("#who").innerHTML = '<a href="#" id="in">Sign in</a>';
-  $("#in").onclick = e => {e.preventDefault(); S.wantSignIn=true; route();};
+  $("#who").innerHTML = '<a href="#" id="in">Join</a>';
+  $("#in").onclick = e => {e.preventDefault(); S.wantJoin=true; route();};
   const q = await Promise.all([sb.from("people").select("*").order("sort").order("name"), sb.from("items").select("*").order("sort").order("created_at")]);
   for(const r of q) if(r.error) fail(r.error);
   S.people=q[0].data||[]; S.items=q[1].data||[]; S.claims=[]; S.me=null;
   if(S.sel && !S.people.find(p=>p.id===S.sel)) S.sel=null;
   S.tab="lists"; renderLists();
 }
+function nameView(){
+  $("#tabs").classList.add("hidden");
+  $("#who").innerHTML = '<a href="#" id="bk">← Back to lists</a>';
+  $("#bk").onclick = e => {e.preventDefault(); S.wantJoin=false; route();};
+  $("#app").innerHTML = `
+  <div class="card">
+    <h2 style="margin-top:0">Join the family list</h2>
+    <p class="muted">Just type your name. Then you can tap <b>I'll get this</b> on a gift so nobody doubles up.</p>
+    <label>Your first name or nickname</label><input id="nm" placeholder="e.g. Aunt T" autocomplete="given-name">
+    <div class="row" style="margin-top:10px"><button class="btn" id="go">Let me in</button></div>
+    <p class="muted" style="margin-top:14px">Use the same phone or computer each time so you can see and undo your claims.</p>
+  </div>
+  <p class="muted" style="text-align:center"><a href="#" id="org">Organizer sign in</a></p>`;
+  $("#org").onclick = e => {e.preventDefault(); S.wantJoin=false; S.wantSignIn=true; route();};
+  $("#go").onclick = async () => {
+    const name = $("#nm").value.trim(); if(!name) return toast("Type your name first");
+    $("#go").disabled = true;
+    S.pendingName = name;
+    const {error} = await sb.auth.signInAnonymously();
+    if(error){ $("#go").disabled=false; return fail(error); }
+    // route() runs from the auth change and finishes joining with S.pendingName
+  };
+}
 function signInView(){
   $("#tabs").classList.add("hidden");
   $("#who").innerHTML = '<a href="#" id="bk">← Back to lists</a>';
-  $("#bk").onclick = e => {e.preventDefault(); S.wantSignIn=false; history.replaceState(null,"",location.pathname); route();};
+  $("#bk").onclick = e => {e.preventDefault(); S.wantSignIn=false; route();};
   $("#app").innerHTML = `
   <div class="card">
     <h2 style="margin-top:0">Sign in</h2>
@@ -143,31 +173,25 @@ function signInView(){
     if(!data.session){ const s=$("#sent"); s.textContent="Almost there: check your email to confirm, then come back and tap Sign in."; s.classList.remove("hidden"); }
   };
 }
-function joinView(){
+async function joinView(){
   $("#tabs").classList.add("hidden");
   $("#who").innerHTML = '<a href="#" id="out">Sign out</a>'; $("#out").onclick=e=>{e.preventDefault();sb.auth.signOut();};
-  const code = new URLSearchParams(location.search).get("invite") || "";
+  if(S.pendingName){
+    const name=S.pendingName; S.pendingName=null; S.wantJoin=false;
+    const {error} = await sb.rpc("join_open", {p_name:name});
+    if(error) return fail(error);
+    return route();
+  }
   $("#app").innerHTML = `
   <div class="card">
     <h2 style="margin-top:0">Join the family list</h2>
     <label>Your first name or nickname</label><input id="nm" placeholder="e.g. Aunt T">
-    <label>Invite code</label><input id="cd" value="${esc(code)}" placeholder="6 letters/numbers">
     <div class="row" style="margin-top:10px"><button class="btn" id="join">Join</button></div>
-  </div>
-  <details class="card"><summary class="muted">I'm setting this up (one time only)</summary>
-    <label>Your first name</label><input id="anm" value="Stephanie">
-    <label>Setup code</label><input id="scd" placeholder="TOMSA-…">
-    <div class="row" style="margin-top:10px"><button class="btn ghost" id="boot">Set me up as the organizer</button></div>
-  </details>`;
+  </div>`;
   $("#join").onclick = async () => {
-    const {error} = await sb.rpc("join_family", {p_code: $("#cd").value, p_name: $("#nm").value.trim() || "Family"});
+    const name=$("#nm").value.trim(); if(!name) return toast("Type your name first");
+    const {error} = await sb.rpc("join_open", {p_name:name});
     if(error) return fail(error); route();
-  };
-  $("#boot").onclick = async () => {
-    const {data, error} = await sb.rpc("bootstrap_admin", {p_name: $("#anm").value.trim() || "Stephanie", p_setup: $("#scd").value});
-    if(error) return fail(error);
-    if(data==="already") toast("The organizer is already set up. Use an invite code.");
-    route();
   };
 }
 
@@ -214,10 +238,10 @@ function renderPeople(){
   <div class="people">${S.people.map(x=>{const n=S.items.filter(i=>i.person_id===x.id).length;
     return `<div class="pcard" data-p="${x.id}">${avatar(x)}<div class="n">${esc(x.name)}${x.user_id&&x.user_id===uid()?" (you)":""}</div><div class="muted">${n} item${n===1?"":"s"}</div></div>`}).join("")}
   ${S.me?'<div class="pcard" id="addp"><span class="av">+</span><div class="n">Add a person</div></div>':""}</div>
-  ${S.user?"":'<div class="note" style="margin-top:16px">Want to claim a gift so nobody doubles up? <a href="#" id="in2">Sign in</a> (you\'ll need an invite code from Stephanie the first time).</div>'}`;
+  ${S.user?"":'<div class="note" style="margin-top:16px">Want to claim a gift so nobody doubles up? <a href="#" id="in2">Join with your name</a>.</div>'}`;
   document.querySelectorAll("[data-p]").forEach(c=>c.onclick=()=>{S.sel=c.dataset.p;renderLists();window.scrollTo(0,0);});
   const ap=$("#addp"); if(ap) ap.onclick = addPerson;
-  const i2=$("#in2"); if(i2) i2.onclick=e=>{e.preventDefault();S.wantSignIn=true;route();};
+  const i2=$("#in2"); if(i2) i2.onclick=e=>{e.preventDefault();S.wantJoin=true;route();};
 }
 function renderProfile(p){
   const mine = !!uid() && p.user_id===uid();
@@ -243,9 +267,9 @@ function renderProfile(p){
   <div id="editbox"></div>
   ${mine?'<div class="note">This is your list. Claims on your items are hidden from you so gifts stay a surprise.</div>':""}
   ${kidsNote?'<div class="note">Kids\' gifts: check the age rating on the package and any small-parts or choking warnings.</div>':""}
-  ${!S.user&&items.length?'<div class="note">To claim something so nobody doubles up, <a href="#" id="in3">sign in</a>.</div>':""}
-  ${items.length?"":'<p class="muted">No wish list items yet.</p>'}
-  ${groups.filter(g=>g[1].length).map(([t,list])=>`<h3 class="sec">${esc(t)} <span class="muted">(${list.length})</span></h3>${list.map(itemCard).join("")}`).join("")}
+  ${!S.user&&items.length?'<div class="note">To claim something so nobody doubles up, <a href="#" id="in3">join with your name</a>.</div>':""}
+  ${items.length?'<div class="note">♻️ Second-hand is welcome! Anything on this list can be used or thrifted unless it says <b>Exact</b>.</div>':'<p class="muted">No wish list items yet.</p>'}
+  ${groups.filter(g=>g[1].length).map(([t,list])=>`<h3 class="sec">${esc(t)} <span class="muted">(${list.length})</span></h3>${t==="Lessons & classes"?`<p class="muted" style="margin:4px 0 8px">You can teach ${esc(p.name)} this yourself, or pay for a class or lesson.</p>`:""}${list.map(itemCard).join("")}`).join("")}
   ${S.me?`<details class="card" id="addbox"><summary class="title">+ Add an item to ${esc(p.name)}'s list</summary>${itemForm()}</details>`:""}
   <p class="muted" style="margin-top:20px">Prices are estimates and change. Check price, stock, reviews and the return policy before you buy.</p>`;
   $("#back").onclick=()=>{S.sel=null;renderLists();window.scrollTo(0,0);};
@@ -255,7 +279,7 @@ function renderProfile(p){
   const f=$("#itemform"); if(f) f.onsubmit = e => {e.preventDefault(); addItem(new FormData(f));};
   const ph=$("#photo"); if(ph) ph.onchange = () => ph.files[0] && savePhoto(p, ph.files[0]);
   const ep=$("#editp"); if(ep) ep.onclick = () => editProfile(p);
-  const i3=$("#in3"); if(i3) i3.onclick=e=>{e.preventDefault();S.wantSignIn=true;route();};
+  const i3=$("#in3"); if(i3) i3.onclick=e=>{e.preventDefault();S.wantJoin=true;route();};
 }
 function shrink(file, max=480){
   return new Promise((res,rej)=>{
@@ -348,7 +372,7 @@ async function claim(id){
   if(error) return fail(error.code==="23505" ? {message:"Someone already claimed this one."} : error);
   // Put it in your private planner as "still need"
   await sb.from("plan").insert({owner:S.user.id, recipient:p.name, gift:i.title, item_id:id, status:"still_need", store:i.link||null, sort:900});
-  toast("Claimed and added to your planner"); await loadAll(); renderLists();
+  toast(S.me.role==="admin" ? "Claimed and added to your planner" : "Claimed! Everyone else will see it's taken."); await loadAll(); renderLists();
 }
 async function unclaim(id){
   const {error} = await sb.from("claims").delete().eq("item_id", id); if(error) return fail(error);
@@ -430,16 +454,13 @@ function renderFamily(){
     <p class="muted">Pick your own list so claims on your gifts stay hidden from you.</p>
     <select id="mine"><option value="">Not on a list yet</option>${S.people.map(p=>`<option value="${p.id}" ${p.user_id===S.user.id?"selected":""} ${p.user_id&&p.user_id!==S.user.id?"disabled":""}>${esc(p.name)}</option>`).join("")}</select>
   </div>
-  ${S.me.role==="admin"?`<div class="card"><h2 style="margin-top:0">Invite family</h2>
-    <p class="muted">Send this link. They create an account with their email and a password, then join with the code.</p>
-    ${S.invites.map(i=>`<div class="row" style="margin:6px 0"><code style="font-size:18px">${esc(i.code)}</code>
-      <button class="btn small" data-copy="${esc(link(i.code))}">Copy invite link</button>
-      <button class="btn ghost small" data-off="${esc(i.code)}">Turn off</button></div>`).join("")||'<p class="muted">No active codes.</p>'}
-    <button class="btn ghost" id="newcode">New invite code</button></div>`:""}
+  ${S.me.role==="admin"?`<div class="card"><h2 style="margin-top:0">Share with family</h2>
+    <p class="muted">Send this link. They can browse right away, and tap Join and type their name to claim gifts. No code or password needed.</p>
+    <button class="btn small" data-copy="${esc(location.origin+location.pathname)}">Copy the link</button></div>`:""}
   <div class="card"><h2 style="margin-top:0">Who's joined (${S.members.length})</h2>
     <ul class="list">${S.members.map(m=>`<li>${esc(m.display_name)}${m.role==="admin"?' <span class="tag">organizer</span>':""}</li>`).join("")}</ul></div>`;
   $("#mine").onchange = async e => { const {error} = await sb.rpc("link_me", {p_person: e.target.value || null}); if(error) return fail(error); toast("Saved"); await loadAll(); renderFamily(); };
-  document.querySelectorAll("[data-copy]").forEach(b=>b.onclick=async()=>{ try{await navigator.clipboard.writeText(b.dataset.copy);toast("Invite link copied");}catch{prompt("Copy this link:",b.dataset.copy);} });
+  document.querySelectorAll("[data-copy]").forEach(b=>b.onclick=async()=>{ try{await navigator.clipboard.writeText(b.dataset.copy);toast("Link copied");}catch{prompt("Copy this link:",b.dataset.copy);} });
   document.querySelectorAll("[data-off]").forEach(b=>b.onclick=async()=>{ await sb.from("invites").update({active:false}).eq("code",b.dataset.off); await loadAll(); renderFamily(); });
   const nc=$("#newcode"); if(nc) nc.onclick = async () => {
     const code = Array.from(crypto.getRandomValues(new Uint8Array(6)),b=>"ABCDEFGHJKLMNPQRSTUVWXYZ23456789"[b%32]).join("");
