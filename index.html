@@ -53,6 +53,8 @@ a{color:var(--accent)}
 .facts dt{color:var(--mute)}
 .facts dd{margin:0}
 .sec{font-size:17px;margin:22px 0 4px;padding-bottom:4px;border-bottom:2px solid var(--line)}
+.grid3{display:grid;grid-template-columns:1fr 1fr auto;gap:8px;margin-bottom:8px}
+.rm{background:none;border:0;color:var(--mute);font-size:22px;cursor:pointer;padding:0 6px}
 .back{background:none;border:0;color:var(--accent);font-size:15px;padding:6px 0;cursor:pointer}
 </style>
 </head>
@@ -90,10 +92,12 @@ function fail(e){console.error(e);toast(e.message||String(e))}
 async function start(){
   const {data:{session}} = await sb.auth.getSession();
   S.user = session?.user || null;
-  sb.auth.onAuthStateChange((_e, s) => { const was=S.user?.id; S.user = s?.user || null; if(was!==S.user?.id) route(); });
+  sb.auth.onAuthStateChange((_e, s) => { const was=S.user?.id; S.user = s?.user || null; if(was!==S.user?.id && !S.hold) route(); });
   route();
 }
 async function route(){
+  const fillGrp = new URLSearchParams(location.search).get("fill");
+  if(fillGrp) return fillView(fillGrp);
   if(!S.user){
     if(S.wantSignIn) return signInView();
     if(S.wantJoin) return nameView();
@@ -232,22 +236,129 @@ function renderLists(){
   if(!p) return renderPeople();
   renderProfile(p);
 }
+const GROUP_NAMES = {family:"Family", exchange:"Family gift exchange", cousins:"Family gift exchange"};
+const grpName = g => GROUP_NAMES[g] || (g ? g[0].toUpperCase()+g.slice(1) : "Family");
+const ABOUT_ORDER = ["Please avoid","Current obsession","Currently reading","Saving for","Hobbies","Shows","Characters","Colors","Treats","Stores","Books","Reading","Music","Teams","Sayings","Saying","Favorite numbers","Groups","Dislikes","Notes"];
+function sortAbout(o){ const r=k=>{const i=ABOUT_ORDER.indexOf(k); return i<0?99:i;}; return Object.entries(o||{}).filter(([,v])=>String(v).trim()).sort((a,b)=>r(a[0])-r(b[0])); }
+function personCard(x){ const n=S.items.filter(i=>i.person_id===x.id).length;
+  return `<div class="pcard" data-p="${x.id}">${avatar(x)}<div class="n">${esc(x.name)}${x.user_id&&x.user_id===uid()?" (you)":""}</div><div class="muted">${n} item${n===1?"":"s"}</div></div>`; }
 function renderPeople(){
+  const grps = [...new Set(S.people.map(p=>p.grp||"family"))].sort((a,b)=>(a==="family"?-1:b==="family"?1:a.localeCompare(b)));
+  const many = grps.length>1;
   $("#app").innerHTML = `
   <p class="muted" style="margin:4px 0 0">Tap a person to see their sizes, favorites and wish list.</p>
-  <div class="people">${S.people.map(x=>{const n=S.items.filter(i=>i.person_id===x.id).length;
-    return `<div class="pcard" data-p="${x.id}">${avatar(x)}<div class="n">${esc(x.name)}${x.user_id&&x.user_id===uid()?" (you)":""}</div><div class="muted">${n} item${n===1?"":"s"}</div></div>`}).join("")}
-  ${S.me?'<div class="pcard" id="addp"><span class="av">+</span><div class="n">Add a person</div></div>':""}</div>
+  ${grps.map((g,gi)=>`${many?`<h3 class="sec">${esc(grpName(g))}</h3>`:""}<div class="people">${S.people.filter(p=>(p.grp||"family")===g).map(personCard).join("")}
+  ${S.me&&gi===grps.length-1?'<div class="pcard" id="addp"><span class="av">+</span><div class="n">Add a person</div></div>':""}</div>`).join("")}
   ${S.user?"":'<div class="note" style="margin-top:16px">Want to claim a gift so nobody doubles up? <a href="#" id="in2">Join with your name</a>.</div>'}`;
   document.querySelectorAll("[data-p]").forEach(c=>c.onclick=()=>{S.sel=c.dataset.p;renderLists();window.scrollTo(0,0);});
   const ap=$("#addp"); if(ap) ap.onclick = addPerson;
   const i2=$("#in2"); if(i2) i2.onclick=e=>{e.preventDefault();S.wantJoin=true;route();};
 }
+
+// ---------- Invite form ("?fill=cousins") ----------
+const MONTHS=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+const FILL_FIELDS = [
+  ["Currents","What's going on right now",[["Current obsession","✨","true crime podcasts, sourdough, birds…"],["Currently reading","📚","Book titles"],["Saving for","💰","a new camera, a trip…"]]],
+  ["Favorites","Separate things with commas",[["Hobbies","🎨","drawing, soccer, baking…"],["Shows","📺","Bluey, Law & Order…"],["Characters","⭐","Elsa, Spider-Man…"],["Colors","🌈","teal, leopard print…"],["Treats","🍪","gummy bears, chai…"],["Stores","🛍️","Target, Lego…"]]],
+  ["Not so much","",[["Dislikes","👎","mushrooms, itchy tags, loud toys…"]]],
+  ["Good to know","",[["Please avoid","🚫","Please don't buy: already have it, allergies, not my thing"],["Notes","📝","Anything else to know before shopping"]]],
+  ["Books, music & more","",[["Books","📖","Charlotte's Web, Fourth Wing…"],["Music","🎵","Taylor Swift, country…"],["Teams","🏆","Chiefs, Cardinals…"],["Sayings","💬","A favorite saying"],["Favorite numbers","🔢","7, 22…"],["Groups","💛","scouts, church choir…"]]]
+];
+const KINDS = [["Item","Item"],["Large item","Big item"],["Lesson","Lesson or class"],["Experience","Experience"],["Service","Service"],["Help","Time & help"]];
+function rowSize(l="",v=""){ return `<div class="grid3 szrow"><input placeholder="What (e.g. Shoes)" value="${esc(l)}"><input placeholder="Size" value="${esc(v)}"><button type="button" class="rm" data-rm>×</button></div>`; }
+function rowLink(){ return `<div class="grid3 lkrow"><input placeholder="Amazon list, Pinterest…"><input placeholder="Paste the link" inputmode="url" autocapitalize="off"><button type="button" class="rm" data-rm>×</button></div>`; }
+function rowGift(){ return `<div class="card giftrow" style="background:var(--bg)">
+  <div class="row" style="justify-content:space-between"><b>Gift idea</b><button type="button" class="rm" data-rm>×</button></div>
+  <label>What is it?</label><input data-k="title" placeholder="A book, a class, a night out…">
+  <div class="grid2"><div><label>Type</label><select data-k="kind">${KINDS.map(([v,t])=>`<option value="${v}">${t}</option>`).join("")}</select></div>
+  <div><label>New or used?</label><select data-k="exactness"><option value="Flexible">Used is OK</option><option value="Exact">New & exact</option></select></div></div>
+  <div class="grid2"><div><label>Price (about)</label><input data-k="price" placeholder="$"></div><div><label>Link</label><input data-k="link" inputmode="url" autocapitalize="off" placeholder="https://"></div></div>
+  <label>Notes (size, color, where to buy)</label><input data-k="notes"></div>`; }
+
+async function fillView(grp){
+  grp = String(grp).toLowerCase().replace(/[^a-z0-9-]/g,"").slice(0,30) || "family";
+  $("#tabs").classList.add("hidden");
+  $("#who").innerHTML = '<a href="#" id="bk">See everyone\'s lists</a>';
+  $("#bk").onclick = e => {e.preventDefault(); history.replaceState(null,"",location.pathname); route();};
+  if(S.user){
+    const {data:mine} = await sb.from("people").select("id,name").eq("user_id", S.user.id).maybeSingle();
+    if(mine){
+      $("#app").innerHTML = `<div class="card"><h2 style="margin-top:0">You already have a page, ${esc(mine.name)}!</h2>
+        <p class="muted">Open it to add gift ideas or change your info anytime.</p><button class="btn" id="gomine">Open my page</button></div>`;
+      $("#gomine").onclick = () => { history.replaceState(null,"",location.pathname); S.sel=mine.id; route(); };
+      return;
+    }
+  }
+  $("#app").innerHTML = `
+  <div class="card">
+    <h2 style="margin-top:0">🎁 You're invited to our family gift exchange!</h2>
+    <p class="muted">Fill this out so everyone knows your sizes, favorites and what you'd love. Only your name is required. Share as much or as little as you like, and you can add more anytime.</p>
+  </div>
+  <form id="fill" class="card" autocomplete="off">
+    <h3 class="sec" style="margin-top:0">The basics</h3>
+    <div class="row"><span id="fprev" class="av">📷</span><label class="btn ghost small" style="margin:0;color:var(--accent);border:1px solid var(--accent);border-radius:8px;padding:6px 10px;cursor:pointer">Add a photo<input type="file" accept="image/*" id="fphoto" hidden></label></div>
+    <label>Your name or nickname *</label><input id="fname" required>
+    <label>Birthday (month and day)</label>
+    <div class="grid2"><select id="fmon"><option value="">Month</option>${MONTHS.map(m=>`<option>${m}</option>`).join("")}</select>
+      <select id="fday"><option value="">Day</option>${Array.from({length:31},(_,i)=>`<option>${i+1}</option>`).join("")}</select></div>
+
+    <h3 class="sec">Lists & boards</h3>
+    <p class="muted">Paste links to an Amazon list, Pinterest board, registry, or anything else.</p>
+    <div id="flinks">${rowLink()}</div><button type="button" class="btn ghost small" id="addlink">+ Add another link</button>
+
+    <h3 class="sec">Sizes</h3>
+    <p class="muted">Rows left blank are skipped.</p>
+    <div id="fsizes">${rowSize("Shirt")}${rowSize("Pants")}${rowSize("Shoes")}</div><button type="button" class="btn ghost small" id="addsize">+ Add another size</button>
+
+    ${FILL_FIELDS.map(([h,sub,fs])=>`<h3 class="sec">${h}</h3>${sub?`<p class="muted">${sub}</p>`:""}${fs.map(([k,e,ph])=>`<label>${e} ${k}</label><input data-about="${esc(k)}" placeholder="${esc(ph)}">`).join("")}`).join("")}
+
+    <h3 class="sec">Your wish list</h3>
+    <p class="muted">Gifts don't have to be things you wrap: lessons, experiences, services and help count too. Add a few now and more later.</p>
+    <div id="fgifts">${rowGift()}</div><button type="button" class="btn ghost small" id="addgift">+ Add another gift idea</button>
+
+    <div class="row" style="margin-top:18px"><button class="btn" id="fsave">Save my page</button></div>
+    <p class="muted">Anyone with the family link can see your page. Use the same phone or computer to come back and edit it.</p>
+  </form>`;
+  let photo = null;
+  $("#fphoto").onchange = async () => { const f=$("#fphoto").files[0]; if(!f) return;
+    try{ photo = await shrink(f); $("#fprev").outerHTML = `<img id="fprev" class="av" src="${photo}" alt="">`; }catch(e){ fail(e); } };
+  const add = (box,html) => box.insertAdjacentHTML("beforeend", html);
+  $("#addlink").onclick = () => add($("#flinks"), rowLink());
+  $("#addsize").onclick = () => add($("#fsizes"), rowSize());
+  $("#addgift").onclick = () => add($("#fgifts"), rowGift());
+  $("#fill").addEventListener("click", e => { const b=e.target.closest("[data-rm]"); if(b){ e.preventDefault(); b.closest(".szrow,.lkrow,.giftrow").remove(); } });
+  $("#fill").onsubmit = async e => {
+    e.preventDefault();
+    const name = $("#fname").value.trim(); if(!name){ $("#fname").focus(); return toast("Please add your name"); }
+    const pairs = sel => [...document.querySelectorAll(sel)].map(r=>[...r.querySelectorAll("input")].map(i=>i.value.trim())).filter(([a,b])=>a||b);
+    const sizes = pairs(".szrow").filter(([a,b])=>a&&b);
+    const links = [];
+    for(const [l,u0] of pairs(".lkrow")){ if(!u0) continue; const u = /^https?:\/\//i.test(u0)?u0:"https://"+u0;
+      try{ new URL(u); links.push([l||"Link", u]); }catch{ return toast("One of the links doesn't look right"); } }
+    const about = {}; document.querySelectorAll("[data-about]").forEach(i=>{ if(i.value.trim()) about[i.dataset.about]=i.value.trim(); });
+    const gifts = [...document.querySelectorAll(".giftrow")].map(r=>{const o={}; r.querySelectorAll("[data-k]").forEach(i=>o[i.dataset.k]=i.value.trim()); return o;}).filter(g=>g.title);
+    const bday = $("#fmon").value && $("#fday").value ? $("#fmon").value+" "+$("#fday").value : null;
+    const btn=$("#fsave"); btn.disabled=true; btn.textContent="Saving…"; S.hold=true;
+    try{
+      if(!S.user){ const {data, error} = await sb.auth.signInAnonymously(); if(error) throw error; S.user = data.user; }
+      const {data:mem} = await sb.from("members").select("user_id").eq("user_id", S.user.id).maybeSingle();
+      if(!mem){ const {error} = await sb.rpc("join_open", {p_name:name}); if(error) throw error; }
+      const {data:person, error:pe} = await sb.from("people").insert({name, grp, user_id:S.user.id, created_by:S.user.id, sort:600, photo, birthday:bday, sizes, links, about}).select().single();
+      if(pe) throw pe;
+      if(gifts.length){
+        const {error:ie} = await sb.from("items").insert(gifts.map((g,i)=>({person_id:person.id, created_by:S.user.id, title:g.title, kind:g.kind, exactness:g.exactness, price:g.price||null, link:g.link||null, notes:g.notes||null, sort:i})));
+        if(ie) throw ie;
+      }
+      S.hold=false; history.replaceState(null,"",location.pathname); S.sel=person.id; toast("Saved! Thanks, "+name+" 🎉"); route();
+    }catch(err){ S.hold=false; btn.disabled=false; btn.textContent="Save my page"; fail(err); }
+  };
+}
+
 function renderProfile(p){
   const mine = !!uid() && p.user_id===uid();
   const items = S.items.filter(i=>i.person_id===p.id);
   const kidsNote = ["Jet","Bru"].includes(p.name);
-  const sizes = arr(p.sizes), links = arr(p.links).filter(l=>safeUrl(l[1])), about = Object.entries(p.about||{});
+  const sizes = arr(p.sizes), links = arr(p.links).filter(l=>safeUrl(l[1])), about = sortAbout(p.about);
   const known = SECTIONS.map(s=>s[0]);
   const groups = SECTIONS.map(([k,t])=>[t, items.filter(i=>i.kind===k)]);
   const other = items.filter(i=>!known.includes(i.kind)); if(other.length) groups.push(["Other", other]);
@@ -456,7 +567,10 @@ function renderFamily(){
   </div>
   ${S.me.role==="admin"?`<div class="card"><h2 style="margin-top:0">Share with family</h2>
     <p class="muted">Send this link. They can browse right away, and tap Join and type their name to claim gifts. No code or password needed.</p>
-    <button class="btn small" data-copy="${esc(location.origin+location.pathname)}">Copy the link</button></div>`:""}
+    <button class="btn small" data-copy="${esc(location.origin+location.pathname)}">Copy the link</button></div>
+  <div class="card"><h2 style="margin-top:0">Family gift exchange invite</h2>
+    <p class="muted">This link opens a fill-in form. Each person adds their photo, sizes, favorites and gift ideas, and they show up under <b>Family gift exchange</b>.</p>
+    <button class="btn small" data-copy="${esc(location.origin+location.pathname+"?fill=exchange")}">Copy gift exchange invite link</button></div>`:""}
   <div class="card"><h2 style="margin-top:0">Who's joined (${S.members.length})</h2>
     <ul class="list">${S.members.map(m=>`<li>${esc(m.display_name)}${m.role==="admin"?' <span class="tag">organizer</span>':""}</li>`).join("")}</ul></div>`;
   $("#mine").onchange = async e => { const {error} = await sb.rpc("link_me", {p_person: e.target.value || null}); if(error) return fail(error); toast("Saved"); await loadAll(); renderFamily(); };
